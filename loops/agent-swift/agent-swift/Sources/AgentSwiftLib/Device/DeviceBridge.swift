@@ -86,7 +86,7 @@ public struct DeviceBridge {
     // MARK: - Device Discovery
 
     public static func listDevices() throws -> [DeviceInfo] {
-        let (output, exitCode) = runPymobiledevice3(["usbmux", "list", "--no-color"])
+        let (output, exitCode) = runPymobiledevice3(["usbmux", "list"])
         guard exitCode == 0 else {
             if output.contains("command not found") || output.contains("No such file") {
                 throw DeviceError.pymobiledevice3NotFound
@@ -122,7 +122,7 @@ public struct DeviceBridge {
     public func listElements() throws -> [DeviceElement] {
         let (output, exitCode) = Self.runPymobiledevice3([
             "developer", "accessibility", "list-items",
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 30)
         guard exitCode == 0 else {
             throw DeviceError.accessibilityUnavailable(output)
@@ -136,7 +136,7 @@ public struct DeviceBridge {
     public func pressElement(identifier: String) throws {
         let (output, exitCode) = Self.runPymobiledevice3([
             "developer", "accessibility", "perform-press",
-            "--udid", udid, identifier, "--no-color"
+            "--udid", udid, identifier
         ], timeout: 15)
         guard exitCode == 0 else {
             throw DeviceError.commandFailed("press failed: \(output)")
@@ -148,7 +148,7 @@ public struct DeviceBridge {
     public func screenshot(path: String) throws {
         let (output, exitCode) = Self.runPymobiledevice3([
             "developer", "dvt", "screenshot", path,
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 15)
         guard exitCode == 0 else {
             throw DeviceError.commandFailed("screenshot failed: \(output)")
@@ -170,10 +170,12 @@ public struct DeviceBridge {
     public static func doctor() -> DoctorResult {
         var result = DoctorResult()
 
-        let (versionOut, versionCode) = runPymobiledevice3(["--version"])
-        if versionCode == 0 {
+        if findPymobiledevice3() != nil {
             result.pymobiledevice3Installed = true
-            result.pymobiledevice3Version = versionOut.trimmingCharacters(in: .whitespacesAndNewlines)
+            let (pipOut, pipCode) = shellCommand("/usr/bin/env", ["pip3", "show", "pymobiledevice3"])
+            if pipCode == 0, let vLine = pipOut.components(separatedBy: "\n").first(where: { $0.hasPrefix("Version:") }) {
+                result.pymobiledevice3Version = vLine.replacingOccurrences(of: "Version:", with: "").trimmingCharacters(in: .whitespaces)
+            }
         } else {
             result.errors.append("pymobiledevice3 not found")
             return result
@@ -261,8 +263,8 @@ public struct DeviceBridge {
             return ("pymobiledevice3 command timed out after \(Int(timeout))s", 124)
         }
 
-        let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrData, encoding: .utf8) ?? ""
+        let stdout = Self.stripAnsi(String(data: stdoutData, encoding: .utf8) ?? "")
+        let stderr = Self.stripAnsi(String(data: stderrData, encoding: .utf8) ?? "")
         return (stdout.isEmpty ? stderr : stdout, process.terminationStatus)
     }
 
@@ -284,6 +286,23 @@ public struct DeviceBridge {
         return nil
     }
 
+    private static func shellCommand(_ executable: String, _ args: [String]) -> (String, Int32) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = args
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        do {
+            try process.run()
+            process.waitUntilExit()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            return (String(data: data, encoding: .utf8) ?? "", process.terminationStatus)
+        } catch {
+            return ("", 1)
+        }
+    }
+
     private static func shellWhich(_ cmd: String) -> (String, Int32) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/which")
@@ -299,6 +318,11 @@ public struct DeviceBridge {
         } catch {
             return ("", 1)
         }
+    }
+
+    static func stripAnsi(_ str: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: "\\x1B\\[[0-9;]*[A-Za-z]") else { return str }
+        return regex.stringByReplacingMatches(in: str, range: NSRange(str.startIndex..., in: str), withTemplate: "")
     }
 
     // MARK: - Parsing

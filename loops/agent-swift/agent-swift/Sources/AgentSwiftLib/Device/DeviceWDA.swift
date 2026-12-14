@@ -50,7 +50,7 @@ public struct DeviceWDA {
     public func tap(x: Double, y: Double) throws {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "tap", String(x), String(y),
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 15)
         guard exitCode == 0 else {
             throw WDAError.commandFailed("tap(\(x),\(y)) failed: \(output)")
@@ -62,7 +62,7 @@ public struct DeviceWDA {
     public func typeText(_ text: String) throws {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "type", text,
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 15)
         guard exitCode == 0 else {
             throw WDAError.commandFailed("type failed: \(output)")
@@ -75,7 +75,7 @@ public struct DeviceWDA {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "swipe",
             String(fromX), String(fromY), String(toX), String(toY),
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 15)
         guard exitCode == 0 else {
             throw WDAError.commandFailed("swipe failed: \(output)")
@@ -105,7 +105,7 @@ public struct DeviceWDA {
     public func screenshot(path: String) throws {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "screenshot", path,
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 15)
         guard exitCode == 0 else {
             throw WDAError.commandFailed("screenshot failed: \(output)")
@@ -117,7 +117,7 @@ public struct DeviceWDA {
     public func acceptAlert() throws {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "alert-accept",
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 10)
         guard exitCode == 0 else {
             if output.lowercased().contains("no alert") {
@@ -130,7 +130,7 @@ public struct DeviceWDA {
     public func dismissAlert() throws {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "alert-dismiss",
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 10)
         guard exitCode == 0 else {
             if output.lowercased().contains("no alert") {
@@ -143,7 +143,7 @@ public struct DeviceWDA {
     public func isAlertPresent() -> Bool {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "alert-text",
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 10)
         return exitCode == 0 && !output.lowercased().contains("no alert")
     }
@@ -153,7 +153,7 @@ public struct DeviceWDA {
     public func listElements() throws -> [DeviceElement] {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "list-items",
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 30)
         guard exitCode == 0 else {
             throw WDAError.commandFailed("list-items failed: \(output)")
@@ -169,7 +169,7 @@ public struct DeviceWDA {
     public func windowSize() throws -> (width: Double, height: Double) {
         let (output, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "window-size",
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 10)
         guard exitCode == 0, let data = output.data(using: .utf8) else {
             throw WDAError.commandFailed("window-size failed: \(output)")
@@ -187,7 +187,7 @@ public struct DeviceWDA {
     public func status() -> Bool {
         let (_, exitCode) = DeviceBridge.runPymobiledevice3([
             "developer", "wda", "status",
-            "--udid", udid, "--no-color"
+            "--udid", udid
         ], timeout: 10)
         return exitCode == 0
     }
