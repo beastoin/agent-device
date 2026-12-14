@@ -40,7 +40,7 @@ core_commands = {"doctor", "connect", "disconnect", "status", "snapshot", "press
 full_commands = {
     "doctor", "connect", "disconnect", "status", "snapshot", "press", "fill",
     "get", "find", "wait", "is", "scroll", "screenshot", "schema", "click",
-    "type", "swipe", "record", "menubar", "collect-artifacts"
+    "type", "swipe", "record", "menubar", "collect-artifacts", "dismiss"
 }
 
 if mode == "json":
@@ -172,6 +172,15 @@ if [ -f "loops/agent-swift/program-phase22.md" ]; then
 fi
 if [ -f "loops/agent-swift/program-phase23.md" ]; then
   PHASE=23  # Fix Simulator connect hang and type bug
+fi
+if [ -f "loops/agent-swift/program-phase24.md" ]; then
+  PHASE=24  # Agent-friendly CLI completeness
+fi
+if [ -f "loops/agent-swift/program-phase25.md" ]; then
+  PHASE=25  # Overlay press fix + accessibilityHint
+fi
+if [ -f "loops/agent-swift/program-phase26.md" ]; then
+  PHASE=26  # Physical iOS device interaction (DTX, WDA, Mirror)
 fi
 echo "phase:            $PHASE"
 
@@ -312,6 +321,12 @@ if [ "$CLI_STATUS" = "pass" ]; then
       fi
     done
   fi
+  if [ "$PHASE" -ge 26 ]; then
+    HELP_TOTAL=$((HELP_TOTAL + 1))
+    if command_exists_in_help "dismiss"; then
+      HELP_PASS=$((HELP_PASS + 1))
+    fi
+  fi
   if [ "$HELP_PASS" -eq "$HELP_TOTAL" ]; then
     HELP_STATUS="pass"
     C_PASS=$((C_PASS + 1))
@@ -372,6 +387,12 @@ if [ "$CLI_STATUS" = "pass" ]; then
         PCH_PASS=$((PCH_PASS + 1))
       fi
     done
+  fi
+  if [ "$PHASE" -ge 26 ]; then
+    PCH_TOTAL=$((PCH_TOTAL + 1))
+    if "$BINARY_PATH" dismiss --help > /dev/null 2>&1; then
+      PCH_PASS=$((PCH_PASS + 1))
+    fi
   fi
   C_TOTAL=$((C_TOTAL + 1))
   if [ "$PCH_PASS" -eq "$PCH_TOTAL" ]; then
@@ -496,6 +517,17 @@ if [ "$CLI_STATUS" = "pass" ]; then
     fi
   fi
 
+  if [ "$PHASE" -ge 26 ]; then
+    # dismiss --json returns valid JSON (error expected — no device)
+    J_TOTAL=$((J_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" dismiss --json > /tmp/as-eval-dismiss26.json 2>&1 || true
+    rm -rf "$CLEAN_HOME"
+    if json_check /tmp/as-eval-dismiss26.json json; then
+      J_PASS=$((J_PASS + 1))
+    fi
+  fi
+
   C_TOTAL=$((C_TOTAL + 1))
   if [ "$J_PASS" -eq "$J_TOTAL" ]; then
     JSON_STATUS="pass"
@@ -604,6 +636,28 @@ if [ "$CLI_STATUS" = "pass" ]; then
     RECORD_FRAME_EC=$?
     rm -rf "$CLEAN_HOME"
     if [ "$RECORD_FRAME_EC" -eq 2 ]; then
+      E_PASS=$((E_PASS + 1))
+    fi
+  fi
+
+  if [ "$PHASE" -ge 26 ]; then
+    # dismiss without device connection should exit 2 (use clean session dir)
+    E_TOTAL=$((E_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" dismiss > /dev/null 2>&1
+    DISMISS_EC=$?
+    rm -rf "$CLEAN_HOME"
+    if [ "$DISMISS_EC" -eq 2 ]; then
+      E_PASS=$((E_PASS + 1))
+    fi
+
+    # dismiss --check without device should exit 2 (error, not assertion-false)
+    E_TOTAL=$((E_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" dismiss --check > /dev/null 2>&1
+    DISMISS_CHK_EC=$?
+    rm -rf "$CLEAN_HOME"
+    if [ "$DISMISS_CHK_EC" -eq 2 ]; then
       E_PASS=$((E_PASS + 1))
     fi
   fi
@@ -1952,6 +2006,304 @@ if [ "$PHASE" -ge 23 ] && [ "$BUILD_STATUS" = "pass" ]; then
 fi
 echo "p23_sim_fix:      $P23_SIM_FIX"
 
+# Phase 24 gates: Agent-friendly CLI completeness
+P24_AGENT_FRIENDLY="skip"
+if [ "$PHASE" -ge 24 ] && [ "$CLI_STATUS" = "pass" ]; then
+  P24_PASS=0
+  P24_TOTAL=0
+
+  # Gate 1: --dry-run flag in press schema
+  P24_TOTAL=$((P24_TOTAL + 1))
+  "$BINARY_PATH" schema press > /tmp/as-eval-schema-press24.json 2>&1 || true
+  if python3 -c "import json; d=json.load(open('/tmp/as-eval-schema-press24.json')); assert any(f.get('name')=='--dry-run' for f in d.get('flags',[]))" 2>/dev/null; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 2: --dry-run in schema for all mutating commands (press, fill, click, type, swipe, scroll)
+  P24_TOTAL=$((P24_TOTAL + 1))
+  "$BINARY_PATH" schema > /tmp/as-eval-schema24.json 2>&1 || true
+  if python3 -c "
+import json
+d=json.load(open('/tmp/as-eval-schema24.json'))
+mutating={'press','fill','click','type','swipe','scroll'}
+for c in d:
+    if c['name'] in mutating:
+        flags=[f['name'] for f in c.get('flags',[])]
+        assert '--dry-run' in flags, f'{c[\"name\"]} missing --dry-run'
+" 2>/dev/null; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 3: --fields in snapshot schema
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if python3 -c "
+import json
+d=json.load(open('/tmp/as-eval-schema24.json'))
+snap=[c for c in d if c['name']=='snapshot'][0]
+flags=[f['name'] for f in snap.get('flags',[])]
+assert '--fields' in flags
+" 2>/dev/null; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 4: --ndjson in snapshot schema
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if python3 -c "
+import json
+d=json.load(open('/tmp/as-eval-schema24.json'))
+snap=[c for c in d if c['name']=='snapshot'][0]
+flags=[f['name'] for f in snap.get('flags',[])]
+assert '--ndjson' in flags
+" 2>/dev/null; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 5: sanitize function exists in SnapshotFormatter
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if grep -q "func sanitize" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Output/SnapshotFormatter.swift" 2>/dev/null; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 6: AGENT_SWIFT_RAW env var referenced
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if grep -q "AGENT_SWIFT_RAW" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Output/SnapshotFormatter.swift" 2>/dev/null; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 7: formatNdjson exists in SnapshotFormatter
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if grep -q "formatNdjson" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Output/SnapshotFormatter.swift" 2>/dev/null; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 8: AgentFriendlyTests.swift exists
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if [ -f "$AGENT_SWIFT_DIR/Tests/agent-swiftTests/AgentFriendlyTests.swift" ]; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 9: version is 0.14.x or higher
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if "$BINARY_PATH" --version 2>&1 | grep -qE "^0\.(1[4-9]|[2-9][0-9]+)\.[0-9]+|^[1-9]+\.[0-9]+\.[0-9]+"; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  # Gate 10: total tests >= 335
+  P24_TOTAL=$((P24_TOTAL + 1))
+  if [ "$TEST_COUNT" -ge 335 ]; then
+    P24_PASS=$((P24_PASS + 1))
+  fi
+
+  if [ "$P24_PASS" -eq "$P24_TOTAL" ]; then
+    P24_AGENT_FRIENDLY="pass"
+  else
+    P24_AGENT_FRIENDLY="fail ($P24_PASS/$P24_TOTAL)"
+  fi
+fi
+echo "p24_agent_friendly: $P24_AGENT_FRIENDLY"
+
+# Phase 25 gates: Overlay press fix + accessibilityHint
+P25_OVERLAY_HINT="skip"
+if [ "$PHASE" -ge 25 ] && [ "$CLI_STATUS" = "pass" ]; then
+  P25_PASS=0
+  P25_TOTAL=0
+
+  # Gate 1: AXNode has help field
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if grep -q 'let help: String?' "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/AX/AXClient.swift" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 2: kAXHelpAttribute read in walkTree
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if grep -q 'kAXHelpAttribute' "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/AX/AXClient.swift" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 3: SnapshotElement has help field
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if grep -q 'help: String?' "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Output/SnapshotFormatter.swift" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 4: get help property in main.swift
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if grep -q 'case "help"' "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 5: --prefer-ax flag exists in press command
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if grep -q 'preferAx\|prefer-ax' "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 6: press uses coordinate click by default (performClick in non-preferAx path)
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if grep -q 'pressMethod = "click"' "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 7: schema includes --prefer-ax for press
+  P25_TOTAL=$((P25_TOTAL + 1))
+  "$BINARY_PATH" schema press > /tmp/as-eval-schema-press25.json 2>&1 || true
+  if python3 -c "import json; d=json.load(open('/tmp/as-eval-schema-press25.json')); flags=[f['name'] for f in d.get('flags',[])]; assert '--prefer-ax' in flags" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 8: version is 0.14.1+
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if "$BINARY_PATH" --version 2>&1 | grep -qE "^0\.14\.[1-9]|^0\.1[5-9]\.|^0\.[2-9][0-9]\.|^[1-9]+\."; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 9: tests >= 343
+  P25_TOTAL=$((P25_TOTAL + 1))
+  TEST_NUM=$(echo "$TEST_COUNT" | tr -dc '0-9')
+  if [ "$TEST_NUM" -ge 343 ]; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  # Gate 10: help field in field masking validFields set
+  P25_TOTAL=$((P25_TOTAL + 1))
+  if grep -q '"help"' "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P25_PASS=$((P25_PASS + 1))
+  fi
+
+  if [ "$P25_PASS" -eq "$P25_TOTAL" ]; then
+    P25_OVERLAY_HINT="pass"
+  else
+    P25_OVERLAY_HINT="fail ($P25_PASS/$P25_TOTAL)"
+  fi
+fi
+echo "p25_overlay_hint: $P25_OVERLAY_HINT"
+
+# Phase 26 gates: Physical iOS device interaction (DTX, WDA, Mirror)
+P26_DEVICE="skip"
+if [ "$PHASE" -ge 26 ] && [ "$CLI_STATUS" = "pass" ]; then
+  P26_PASS=0
+  P26_TOTAL=0
+
+  # Gate 1: DeviceBridge.swift exists
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if [ -f "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceBridge.swift" ]; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 2: DeviceWDA.swift exists
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if [ -f "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceWDA.swift" ]; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 3: DeviceBridgeTests.swift exists
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if [ -f "$AGENT_SWIFT_DIR/Tests/agent-swiftTests/DeviceBridgeTests.swift" ]; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 4: dismiss command in help
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if command_exists_in_help "dismiss"; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 5: --device flag in connect help
+  P26_TOTAL=$((P26_TOTAL + 1))
+  "$BINARY_PATH" connect --help > /tmp/as-eval-connect-help26.txt 2>&1 || true
+  if grep -q "device" /tmp/as-eval-connect-help26.txt 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 6: DismissCommand struct in main.swift
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -q "struct DismissCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 7: DeviceBridge class/struct exists
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -qE "class DeviceBridge|struct DeviceBridge" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceBridge.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 8: DeviceWDA class/struct exists
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -qE "class DeviceWDA|struct DeviceWDA" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceWDA.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 9: runPymobiledevice3 helper in DeviceBridge.swift
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -q "runPymobiledevice3" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceBridge.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 10: DeviceBridge has listDevices method
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -q "listDevices" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceBridge.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 11: DeviceBridge has accessibilityTree method
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -qE "accessibilityTree|listElements" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceBridge.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 12: DeviceWDA has tap method
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -qE "func tap\b" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceWDA.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 13: DeviceWDA has dismissAlert/acceptAlert method
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -qE "dismissAlert|acceptAlert" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceWDA.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 14: SessionStore has deviceUDID or connectionMode device
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if grep -qE 'deviceUDID|"device"' "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Session/SessionStore.swift" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 15: schema lists dismiss command
+  P26_TOTAL=$((P26_TOTAL + 1))
+  "$BINARY_PATH" schema > /tmp/as-eval-schema26.json 2>&1 || true
+  if python3 -c "import json; d=json.load(open('/tmp/as-eval-schema26.json')); assert any(c.get('name')=='dismiss' for c in d)" 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 16: version is 0.15.x or higher
+  P26_TOTAL=$((P26_TOTAL + 1))
+  if "$BINARY_PATH" --version 2>&1 | grep -qE "^0\.1[5-9]\.|^0\.[2-9][0-9]\.|^[1-9]+\."; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 17: tests >= 364 (344 existing + 20 new)
+  P26_TOTAL=$((P26_TOTAL + 1))
+  TEST_NUM=$(echo "$TEST_COUNT" | tr -dc '0-9')
+  if [ "$TEST_NUM" -ge 364 ]; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  # Gate 18: doctor --device flag in help
+  P26_TOTAL=$((P26_TOTAL + 1))
+  "$BINARY_PATH" doctor --help > /tmp/as-eval-doctor-help26.txt 2>&1 || true
+  if grep -q "device" /tmp/as-eval-doctor-help26.txt 2>/dev/null; then
+    P26_PASS=$((P26_PASS + 1))
+  fi
+
+  if [ "$P26_PASS" -eq "$P26_TOTAL" ]; then
+    P26_DEVICE="pass"
+  else
+    P26_DEVICE="fail ($P26_PASS/$P26_TOTAL)"
+  fi
+fi
+echo "p26_device:       $P26_DEVICE"
+
 # Step 5: E2E test (optional; enabled when e2e-test.sh exists)
 E2E_STATUS="skip"
 if [ -x "loops/agent-swift/e2e-test.sh" ]; then
@@ -2231,6 +2583,78 @@ if [ "$BUILD_STATUS" = "pass" ] && [ "$TEST_STATUS" = "pass" ] && [ "$CONTRACT_S
          [ "$P15_TOKEN_OPT" = "pass" ] && \
          [ "$P22_MENUBAR_QA" = "pass" ] && \
          [ "$P23_SIM_FIX" = "pass" ]; then
+        PHASE_COMPLETE="yes"
+      fi
+      ;;
+    24)
+      if [ "$HELP_STATUS" = "pass" ] && \
+         [ "$JSON_STATUS" = "pass" ] && \
+         [ "$EXIT_STATUS" = "pass" ] && \
+         [ "$P3_INTERACTION" = "pass" ] && \
+         [ "$P4_AUTONOMY" = "pass" ] && \
+         [ "$P5_POLISH" = "pass" ] && \
+         [ "$P2B_WIDGET" = "pass" ] && \
+         [ "$P7_CLICK" = "pass" ] && \
+         [ "$P8_SIMULATOR" = "pass" ] && \
+         [ "$P9_IDB" = "pass" ] && \
+         [ "$P10_MIRROR" = "pass" ] && \
+         [ "$P11_CGEVENT_SIM" = "pass" ] && \
+         [ "$P12_USER_UX" = "pass" ] && \
+         [ "$P13_RECORDING" = "pass" ] && \
+         [ "$P14_FRAME_PROC" = "pass" ] && \
+         [ "$P15_TOKEN_OPT" = "pass" ] && \
+         [ "$P22_MENUBAR_QA" = "pass" ] && \
+         [ "$P23_SIM_FIX" = "pass" ] && \
+         [ "$P24_AGENT_FRIENDLY" = "pass" ]; then
+        PHASE_COMPLETE="yes"
+      fi
+      ;;
+    25)
+      if [ "$HELP_STATUS" = "pass" ] && \
+         [ "$JSON_STATUS" = "pass" ] && \
+         [ "$EXIT_STATUS" = "pass" ] && \
+         [ "$P3_INTERACTION" = "pass" ] && \
+         [ "$P4_AUTONOMY" = "pass" ] && \
+         [ "$P5_POLISH" = "pass" ] && \
+         [ "$P2B_WIDGET" = "pass" ] && \
+         [ "$P7_CLICK" = "pass" ] && \
+         [ "$P8_SIMULATOR" = "pass" ] && \
+         [ "$P9_IDB" = "pass" ] && \
+         [ "$P10_MIRROR" = "pass" ] && \
+         [ "$P11_CGEVENT_SIM" = "pass" ] && \
+         [ "$P12_USER_UX" = "pass" ] && \
+         [ "$P13_RECORDING" = "pass" ] && \
+         [ "$P14_FRAME_PROC" = "pass" ] && \
+         [ "$P15_TOKEN_OPT" = "pass" ] && \
+         [ "$P22_MENUBAR_QA" = "pass" ] && \
+         [ "$P23_SIM_FIX" = "pass" ] && \
+         [ "$P24_AGENT_FRIENDLY" = "pass" ] && \
+         [ "$P25_OVERLAY_HINT" = "pass" ]; then
+        PHASE_COMPLETE="yes"
+      fi
+      ;;
+    26)
+      if [ "$HELP_STATUS" = "pass" ] && \
+         [ "$JSON_STATUS" = "pass" ] && \
+         [ "$EXIT_STATUS" = "pass" ] && \
+         [ "$P3_INTERACTION" = "pass" ] && \
+         [ "$P4_AUTONOMY" = "pass" ] && \
+         [ "$P5_POLISH" = "pass" ] && \
+         [ "$P2B_WIDGET" = "pass" ] && \
+         [ "$P7_CLICK" = "pass" ] && \
+         [ "$P8_SIMULATOR" = "pass" ] && \
+         [ "$P9_IDB" = "pass" ] && \
+         [ "$P10_MIRROR" = "pass" ] && \
+         [ "$P11_CGEVENT_SIM" = "pass" ] && \
+         [ "$P12_USER_UX" = "pass" ] && \
+         [ "$P13_RECORDING" = "pass" ] && \
+         [ "$P14_FRAME_PROC" = "pass" ] && \
+         [ "$P15_TOKEN_OPT" = "pass" ] && \
+         [ "$P22_MENUBAR_QA" = "pass" ] && \
+         [ "$P23_SIM_FIX" = "pass" ] && \
+         [ "$P24_AGENT_FRIENDLY" = "pass" ] && \
+         [ "$P25_OVERLAY_HINT" = "pass" ] && \
+         [ "$P26_DEVICE" = "pass" ]; then
         PHASE_COMPLETE="yes"
       fi
       ;;
