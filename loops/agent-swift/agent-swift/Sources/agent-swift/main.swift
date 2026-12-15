@@ -31,6 +31,7 @@ struct AgentSwift: ParsableCommand {
             MenuBarCommand.self,
             CollectArtifactsCommand.self,
             DismissCommand.self,
+            WdaAuthCommand.self,
             SchemaCommand.self
         ]
     )
@@ -1233,35 +1234,35 @@ struct PressCommand: ParsableCommand {
 
         if session.isDeviceMode, let udid = session.deviceUDID {
             let bridge = DeviceBridge(udid: udid)
-            if let identifier = refEntry.identifier {
+            let passcode = session.devicePasscode
+            // Layer 1: WDA tap by label (most reliable for app UI / SwiftUI buttons)
+            if let label = refEntry.label {
                 do {
-                    try bridge.pressElement(identifier: identifier)
-                    let result = PressResult(pressed: ref, success: true, method: "dtx")
-                    if globals.useJson { print(Output.json(result)) }
-                    else { print("Pressed \(ref) (DTX)") }
-                    return
-                } catch {
-                    // DTX press failed — fall through to WDA coordinate tap
-                }
-            }
-            if let bounds = refEntry.bounds {
-                let cx = bounds.x + bounds.width / 2
-                let cy = bounds.y + bounds.height / 2
-                let wda = DeviceWDA(udid: udid)
-                do {
-                    try wda.tap(x: cx, y: cy)
+                    try bridge.wdaTap(label: label, passcode: passcode)
                     let result = PressResult(pressed: ref, success: true, method: "wda")
                     if globals.useJson { print(Output.json(result)) }
-                    else { print("Pressed \(ref) (WDA tap at \(Int(cx)),\(Int(cy)))") }
+                    else { print("Pressed \(ref) (WDA)") }
                     return
-                } catch let error as WDAError {
-                    Output.printError(code: error.code, message: error.description,
-                                    hint: error.hint, useJson: globals.useJson)
-                    throw ExitCode(2)
+                } catch {
+                    // WDA failed — try HID tap
                 }
             }
-            Output.printError(code: "NO_PRESS_TARGET", message: "Element \(ref) has no identifier or bounds",
-                            hint: "Re-run: agent-swift snapshot -i", useJson: globals.useJson)
+            // Layer 2: HID tap by coordinates (works on system dialogs, list rows)
+            if let bounds = refEntry.bounds {
+                let cx = (bounds.x + bounds.width / 2) / 414.0
+                let cy = (bounds.y + bounds.height / 2) / 896.0
+                do {
+                    try bridge.hidTap(x: min(max(cx, 0), 1), y: min(max(cy, 0), 1))
+                    let result = PressResult(pressed: ref, success: true, method: "hid")
+                    if globals.useJson { print(Output.json(result)) }
+                    else { print("Pressed \(ref) (HID tap)") }
+                    return
+                } catch {
+                    // HID failed too
+                }
+            }
+            Output.printError(code: "PRESS_FAILED", message: "All press methods failed for \(ref)",
+                            hint: "Run: agent-swift wda-auth <passcode> to authorize WDA", useJson: globals.useJson)
             throw ExitCode(2)
         }
 
@@ -1835,17 +1836,30 @@ struct FindCommand: ParsableCommand {
     }
 
     /// Check if a node matches a single locator pair
+    static func normalizeQuotes(_ s: String) -> String {
+        s.replacingOccurrences(of: "\u{2018}", with: "'")
+         .replacingOccurrences(of: "\u{2019}", with: "'")
+         .replacingOccurrences(of: "\u{201C}", with: "\"")
+         .replacingOccurrences(of: "\u{201D}", with: "\"")
+    }
+
     func nodeMatches(_ node: AXNode, locator: String, value: String) -> Bool {
         switch locator {
         case "role":
             return node.role == value || node.displayType == value
         case "text", "label":
-            if let label = node.displayLabel, label.contains(value) { return true }
+            if let label = node.displayLabel {
+                if label.contains(value) { return true }
+                if Self.normalizeQuotes(label).contains(Self.normalizeQuotes(value)) { return true }
+            }
             return false
         case "identifier":
             return node.identifier == value
         case "value":
-            if let v = node.displayLabel, v.contains(value) { return true }
+            if let v = node.displayLabel {
+                if v.contains(value) { return true }
+                if Self.normalizeQuotes(v).contains(Self.normalizeQuotes(value)) { return true }
+            }
             return false
         default:
             return false
@@ -1856,7 +1870,7 @@ struct FindCommand: ParsableCommand {
         let store = SessionStore()
         let session = store.load()
 
-        guard session.isConnected, let pid = session.pid else {
+        guard session.isConnected else {
             Output.printError(code: "NOT_CONNECTED", message: "No active session",
                             hint: "Run: agent-swift connect --bundle-id <id>", useJson: globals.useJson)
             throw ExitCode(2)
@@ -1877,7 +1891,6 @@ struct FindCommand: ParsableCommand {
         for (loc, _) in locatorPairs {
             if !Self.locatorNames.contains(loc) {
                 var hint = "Use: role, text, identifier, label, or value"
-                // Suggest corrections for common typos
                 if loc == "label" || loc == "title" || loc == "name" {
                     hint = "Did you mean 'text'? Use: role, text, identifier, label, or value"
                 } else if loc == "type" {
@@ -1897,6 +1910,19 @@ struct FindCommand: ParsableCommand {
             }
             Output.printError(code: "INVALID_ARGS", message: "Unknown action: \(action)",
                             hint: hint, useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+
+        // Device mode: use DTX accessibility
+        if session.isDeviceMode, let udid = session.deviceUDID {
+            try findDevice(store: store, session: session, udid: udid,
+                          locatorPairs: locatorPairs, action: action, actionArg: actionArg)
+            return
+        }
+
+        guard let pid = session.pid else {
+            Output.printError(code: "NOT_CONNECTED", message: "No active session (no PID)",
+                            hint: "Run: agent-swift connect --bundle-id <id>", useJson: globals.useJson)
             throw ExitCode(2)
         }
 
@@ -2039,6 +2065,113 @@ struct FindCommand: ParsableCommand {
         default:
             Output.printError(code: "INVALID_ARGS", message: "Unknown action: \(action)",
                             hint: "Use: press, click, fill, or get", useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+    }
+
+    private func findDevice(store: SessionStore, session: SessionData, udid: String,
+                           locatorPairs: [(String, String)], action: String?, actionArg: String?) throws {
+        let bridge = DeviceBridge(udid: udid)
+        let passcode = session.devicePasscode
+        let deviceElements: [DeviceElement]
+        do {
+            deviceElements = try bridge.listElements()
+        } catch {
+            Output.printError(code: "DEVICE_AX_UNAVAILABLE", message: "Cannot read device accessibility tree",
+                            hint: "Ensure the device is unlocked and Developer Mode is enabled", useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+
+        let nodes: [AXNode] = deviceElements.map { el in
+            AXNode(role: el.role ?? "unknown", subrole: nil,
+                   title: el.label, axDescription: nil, value: el.value,
+                   identifier: el.identifier, childStaticText: nil,
+                   enabled: el.enabled, focused: false,
+                   position: el.frame.map { CGPoint(x: $0.x, y: $0.y) },
+                   size: el.frame.map { CGSize(width: $0.width, height: $0.height) },
+                   actions: el.identifier != nil ? ["AXPress"] : [],
+                   children: [])
+        }
+
+        var matchIndices: [Int] = []
+        for (i, node) in nodes.enumerated() {
+            let matchesAll = locatorPairs.allSatisfy { (loc, val) in
+                nodeMatches(node, locator: loc, value: val)
+            }
+            if matchesAll { matchIndices.append(i) }
+        }
+
+        guard let idx = matchIndices.first else {
+            let desc = locatorPairs.map { "\($0.0)=\"\($0.1)\"" }.joined(separator: " AND ")
+            Output.printError(code: "ELEMENT_NOT_FOUND", message: "No element matches \(desc)",
+                            hint: "Re-run: agent-swift snapshot -i", useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+
+        let matchedNode = nodes[idx]
+        let matchedRef = "@e\(idx)"
+        let matchCount = matchIndices.count
+        let matchedElement = deviceElements[idx]
+
+        guard let action = action else {
+            if globals.useJson {
+                print(Output.json(FindResult(ref: matchedRef, type: matchedNode.displayType,
+                                            label: matchedNode.displayLabel, identifier: matchedNode.identifier,
+                                            matchCount: matchCount)))
+            } else {
+                var line = "\(matchedRef) [\(matchedNode.displayType)]"
+                if let label = matchedNode.displayLabel { line += " \"\(label)\"" }
+                if matchCount > 1 { line += "  (\(matchCount) matches)" }
+                print(line)
+            }
+            return
+        }
+
+        switch action {
+        case "press":
+            // Layer 1: WDA tap by label (most reliable for SwiftUI buttons)
+            if let label = matchedElement.label {
+                do {
+                    try bridge.wdaTap(label: label, passcode: passcode)
+                    if globals.useJson {
+                        print(Output.json(FindActionResult(found: matchedRef, action: "press", success: true, matchCount: matchCount)))
+                    } else { print("Found \(matchedRef) → pressed (WDA)") }
+                    return
+                } catch {
+                    // WDA failed — try HID
+                }
+            }
+            // Layer 2: HID tap — no coordinates from DTX elements, so try DTX press
+            if let label = matchedElement.label {
+                do {
+                    try bridge.pressElementByCaption(label)
+                    if globals.useJson {
+                        print(Output.json(FindActionResult(found: matchedRef, action: "press", success: true, matchCount: matchCount)))
+                    } else { print("Found \(matchedRef) → pressed (DTX)") }
+                    return
+                } catch {
+                    // DTX press also failed
+                }
+            }
+            Output.printError(code: "PRESS_FAILED", message: "All press methods failed for \(matchedRef)",
+                            hint: "Run: agent-swift wda-auth <passcode> to authorize WDA", useJson: globals.useJson)
+            throw ExitCode(2)
+        case "get":
+            let prop = actionArg ?? "label"
+            let val: String?
+            switch prop {
+            case "label", "text": val = matchedNode.displayLabel
+            case "role", "type": val = matchedNode.role
+            case "value": val = matchedNode.value as? String
+            case "identifier": val = matchedNode.identifier
+            default: val = matchedNode.displayLabel
+            }
+            if globals.useJson {
+                print(Output.json(FindGetResult(found: matchedRef, action: "get", property: prop, value: val ?? "")))
+            } else { print(val ?? "") }
+        default:
+            Output.printError(code: "ACTION_NOT_SUPPORTED", message: "\(action) is not supported in device mode",
+                            hint: "Supported device actions: press, get", useJson: globals.useJson)
             throw ExitCode(2)
         }
     }
@@ -5280,6 +5413,92 @@ struct DismissCommand: ParsableCommand {
                                 hint: dtxErr.hint, useJson: globals.useJson)
                 throw ExitCode(2)
             }
+        }
+    }
+}
+
+// MARK: - WDA Auth
+
+struct WdaAuthCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "wda-auth", abstract: "Authorize WDA by entering XCTest passcode")
+
+    @OptionGroup var globals: GlobalOptions
+
+    @Argument(help: "Device passcode (numeric)")
+    var passcode: String
+
+    struct WdaAuthResult: Codable {
+        let success: Bool
+        let message: String
+    }
+
+    mutating func run() throws {
+        let store = SessionStore()
+        let session = store.load()
+        guard session.isConnected else {
+            Output.printError(code: "NOT_CONNECTED", message: "No active session",
+                            hint: "Run: agent-swift connect --device --udid <UDID>", useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+        guard session.isDeviceMode, let udid = session.deviceUDID else {
+            Output.printError(code: "NOT_DEVICE_MODE", message: "wda-auth requires device mode",
+                            hint: "Run: agent-swift connect --device --udid <UDID>", useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+
+        let bridge = DeviceBridge(udid: udid)
+
+        // Step 1: Start WDA to trigger the passcode dialog
+        if !globals.useJson {
+            print("Starting WDA to trigger XCTest passcode dialog...")
+        }
+
+        // Launch WDA in background — it will trigger the passcode dialog
+        let wdaProcess = Process()
+        let pymd3 = DeviceBridge.findPymobiledevice3()
+        guard let execPath = pymd3 else {
+            Output.printError(code: "PYMD3_NOT_FOUND", message: "pymobiledevice3 not found",
+                            hint: "Install: pip3 install pymobiledevice3", useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+        wdaProcess.executableURL = URL(fileURLWithPath: execPath)
+        wdaProcess.arguments = ["developer", "wda", "list-items",
+                               "--xctrunner", "com.facebook.WebDriverAgentRunner.xctrunner",
+                               "--udid", udid]
+        wdaProcess.standardOutput = Pipe()
+        wdaProcess.standardError = Pipe()
+        try wdaProcess.run()
+
+        // Step 2: Wait for passcode dialog to appear
+        Thread.sleep(forTimeInterval: 3)
+
+        // Step 3: Enter passcode via HID keyboard
+        if !globals.useJson {
+            print("Entering passcode via HID keyboard...")
+        }
+
+        do {
+            try bridge.enterPasscode(passcode)
+        } catch {
+            wdaProcess.terminate()
+            Output.printError(code: "PASSCODE_ENTRY_FAILED", message: "Failed to enter passcode: \(error)",
+                            hint: "Ensure device is connected and Developer Mode is enabled", useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+
+        // Step 4: Wait for WDA to initialize after passcode entry
+        Thread.sleep(forTimeInterval: 3)
+        wdaProcess.terminate()
+
+        // Step 5: Save passcode to session for automatic use
+        var updatedSession = session
+        updatedSession.devicePasscode = passcode
+        try store.save(updatedSession)
+
+        if globals.useJson {
+            print(Output.json(WdaAuthResult(success: true, message: "XCTest authorized. Passcode saved for automatic WDA use.")))
+        } else {
+            print("XCTest authorized. Passcode saved for automatic WDA use.")
         }
     }
 }
