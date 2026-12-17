@@ -9,7 +9,7 @@ struct AgentSwift: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "agent-swift",
         abstract: "CLI for AI agents to control macOS apps via Accessibility API",
-        version: "0.15.0",
+        version: "0.16.0",
         subcommands: [
             DoctorCommand.self,
             ConnectCommand.self,
@@ -31,6 +31,8 @@ struct AgentSwift: ParsableCommand {
             MenuBarCommand.self,
             CollectArtifactsCommand.self,
             DismissCommand.self,
+            AlertCommand.self,
+            PermissionCommand.self,
             WdaAuthCommand.self,
             SchemaCommand.self
         ]
@@ -5317,12 +5319,24 @@ func allSchemas() -> [CommandSchema] { return [
             .init(name: "--out", type: "string", defaultValue: nil),
             .init(name: "--json", type: "bool", defaultValue: "false")
         ], exitCodes: ["0": "success", "2": "error"]),
-    CommandSchema(name: "dismiss", description: "Accept or cancel an iOS alert/dialog on a physical device",
+    CommandSchema(name: "dismiss", description: "Accept or cancel an iOS alert/dialog on a physical device (alias for alert accept/dismiss)",
         args: [], flags: [
             .init(name: "--action", type: "string", defaultValue: "accept"),
             .init(name: "--check", type: "bool", defaultValue: "false"),
             .init(name: "--json", type: "bool", defaultValue: "false")
         ], exitCodes: ["0": "success/alert-present", "1": "no-alert (--check only)", "2": "error"]),
+    CommandSchema(name: "alert", description: "iOS alert/dialog handling — accept, dismiss, read text, check presence, list buttons",
+        args: [.init(name: "subcommand", type: "string", required: true)],
+        flags: [
+            .init(name: "--json", type: "bool", defaultValue: "false")
+        ], exitCodes: ["0": "success/alert-present", "1": "no-alert (check only)", "2": "error"]),
+    CommandSchema(name: "permission", description: "Handle iOS permission dialog chains — grant or deny, with chained dialog support",
+        args: [.init(name: "subcommand", type: "string", required: true)],
+        flags: [
+            .init(name: "--count", type: "int", defaultValue: "1"),
+            .init(name: "--timeout", type: "int", defaultValue: "2000"),
+            .init(name: "--json", type: "bool", defaultValue: "false")
+        ], exitCodes: ["0": "success", "2": "error"]),
     CommandSchema(name: "schema", description: "Show command schema",
         args: [.init(name: "command", type: "string", required: false)],
         flags: [], exitCodes: ["0": "success", "2": "error"]),
@@ -5413,6 +5427,296 @@ struct DismissCommand: ParsableCommand {
                                 hint: dtxErr.hint, useJson: globals.useJson)
                 throw ExitCode(2)
             }
+        }
+    }
+}
+
+// MARK: - Alert
+
+struct AlertCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "alert",
+        abstract: "iOS alert/dialog handling — accept, dismiss, read text, check presence, list buttons",
+        subcommands: [
+            AlertAcceptCommand.self,
+            AlertDismissCommand.self,
+            AlertTextCommand.self,
+            AlertCheckCommand.self,
+            AlertButtonsCommand.self,
+        ],
+        defaultSubcommand: AlertAcceptCommand.self
+    )
+}
+
+private func requireDeviceWDA(globals: GlobalOptions, command: String) throws -> DeviceWDA {
+    let store = SessionStore()
+    let session = store.load()
+    guard session.isDeviceMode, let udid = session.deviceUDID else {
+        Output.printError(code: "NOT_DEVICE_MODE",
+                        message: "\(command) requires device mode — connect with: agent-swift connect --device",
+                        hint: "Run: agent-swift connect --device", useJson: globals.useJson)
+        throw ExitCode(2)
+    }
+    return DeviceWDA(udid: udid)
+}
+
+struct AlertAcceptCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "accept", abstract: "Accept/allow the current alert")
+
+    @OptionGroup var globals: GlobalOptions
+
+    struct AlertAcceptResult: Codable {
+        let accepted: Bool
+    }
+
+    func run() throws {
+        let wda = try requireDeviceWDA(globals: globals, command: "alert accept")
+
+        if globals.dryRun {
+            if globals.useJson { print(Output.json(AlertAcceptResult(accepted: false))) }
+            else { print("[dry-run] Would accept alert") }
+            return
+        }
+
+        do {
+            try wda.acceptAlert()
+            let result = AlertAcceptResult(accepted: true)
+            if globals.useJson { print(Output.json(result)) }
+            else { print("Alert accepted") }
+        } catch let err as WDAError {
+            Output.printError(code: err.code, message: err.description,
+                            hint: err.hint, useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+    }
+}
+
+struct AlertDismissCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "dismiss", abstract: "Dismiss/cancel the current alert")
+
+    @OptionGroup var globals: GlobalOptions
+
+    struct AlertDismissResult: Codable {
+        let dismissed: Bool
+    }
+
+    func run() throws {
+        let wda = try requireDeviceWDA(globals: globals, command: "alert dismiss")
+
+        if globals.dryRun {
+            if globals.useJson { print(Output.json(AlertDismissResult(dismissed: false))) }
+            else { print("[dry-run] Would dismiss alert") }
+            return
+        }
+
+        do {
+            try wda.dismissAlert()
+            let result = AlertDismissResult(dismissed: true)
+            if globals.useJson { print(Output.json(result)) }
+            else { print("Alert dismissed") }
+        } catch let err as WDAError {
+            Output.printError(code: err.code, message: err.description,
+                            hint: err.hint, useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+    }
+}
+
+struct AlertTextCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "text", abstract: "Read the current alert message text")
+
+    @OptionGroup var globals: GlobalOptions
+
+    struct AlertTextResult: Codable {
+        let text: String
+    }
+
+    func run() throws {
+        let wda = try requireDeviceWDA(globals: globals, command: "alert text")
+
+        if globals.dryRun {
+            if globals.useJson { print(Output.json(AlertTextResult(text: ""))) }
+            else { print("[dry-run] Would read alert text") }
+            return
+        }
+
+        do {
+            let text = try wda.getAlertText()
+            let result = AlertTextResult(text: text)
+            if globals.useJson { print(Output.json(result)) }
+            else { print(text) }
+        } catch let err as WDAError {
+            Output.printError(code: err.code, message: err.description,
+                            hint: err.hint, useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+    }
+}
+
+struct AlertCheckCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "check", abstract: "Check if an alert is present (exit 0 = yes, exit 1 = no)")
+
+    @OptionGroup var globals: GlobalOptions
+
+    struct AlertCheckResult: Codable {
+        let alertPresent: Bool
+    }
+
+    func run() throws {
+        let wda = try requireDeviceWDA(globals: globals, command: "alert check")
+
+        if globals.dryRun {
+            if globals.useJson { print(Output.json(AlertCheckResult(alertPresent: false))) }
+            else { print("[dry-run] Would check alert presence") }
+            return
+        }
+
+        let present = wda.isAlertPresent()
+        let result = AlertCheckResult(alertPresent: present)
+        if globals.useJson { print(Output.json(result)) }
+        else { print(present ? "Alert is present" : "No alert present") }
+        if !present { throw ExitCode(1) }
+    }
+}
+
+struct AlertButtonsCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "buttons", abstract: "List the current alert's button labels")
+
+    @OptionGroup var globals: GlobalOptions
+
+    struct AlertButtonsResult: Codable {
+        let buttons: [String]
+    }
+
+    func run() throws {
+        let wda = try requireDeviceWDA(globals: globals, command: "alert buttons")
+
+        if globals.dryRun {
+            if globals.useJson { print(Output.json(AlertButtonsResult(buttons: []))) }
+            else { print("[dry-run] Would list alert buttons") }
+            return
+        }
+
+        do {
+            let buttons = try wda.getAlertButtons()
+            let result = AlertButtonsResult(buttons: buttons)
+            if globals.useJson { print(Output.json(result)) }
+            else {
+                if buttons.isEmpty { print("No buttons found") }
+                else { buttons.forEach { print($0) } }
+            }
+        } catch let err as WDAError {
+            Output.printError(code: err.code, message: err.description,
+                            hint: err.hint, useJson: globals.useJson)
+            throw ExitCode(2)
+        }
+    }
+}
+
+// MARK: - Permission
+
+struct PermissionCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "permission",
+        abstract: "Handle iOS permission dialog chains — grant or deny",
+        subcommands: [
+            PermissionGrantCommand.self,
+            PermissionDenyCommand.self,
+        ],
+        defaultSubcommand: PermissionGrantCommand.self
+    )
+}
+
+struct PermissionGrantCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "grant", abstract: "Accept current permission dialog + wait for and accept chained dialogs")
+
+    @OptionGroup var globals: GlobalOptions
+
+    @Option(name: .long, help: "Number of chained dialogs to accept (default 1)")
+    var count: Int = 1
+
+    @Option(name: .long, help: "Milliseconds to wait for next dialog in chain (default 2000)")
+    var timeout: Int = 2000
+
+    struct PermissionGrantResult: Codable {
+        let granted: Int
+        let total: Int
+        let dialogs: [String]
+    }
+
+    func run() throws {
+        let wda = try requireDeviceWDA(globals: globals, command: "permission grant")
+
+        if globals.dryRun {
+            let result = PermissionGrantResult(granted: 0, total: count, dialogs: [])
+            if globals.useJson { print(Output.json(result)) }
+            else { print("[dry-run] Would grant up to \(count) permission dialog(s)") }
+            return
+        }
+
+        var granted = 0
+        var dialogTexts: [String] = []
+
+        for i in 0..<count {
+            if i > 0 {
+                let waitMs = timeout
+                let deadline = Date().addingTimeInterval(Double(waitMs) / 1000.0)
+                var found = false
+                while Date() < deadline {
+                    if wda.isAlertPresent() { found = true; break }
+                    Thread.sleep(forTimeInterval: 0.3)
+                }
+                if !found { break }
+            }
+
+            do {
+                let text = (try? wda.getAlertText()) ?? ""
+                try wda.acceptAlert()
+                granted += 1
+                dialogTexts.append(text)
+            } catch {
+                if i == 0 {
+                    Output.printError(code: "NO_ALERT", message: "No permission dialog found",
+                                    hint: "Ensure the app has triggered a permission request", useJson: globals.useJson)
+                    throw ExitCode(2)
+                }
+                break
+            }
+        }
+
+        let result = PermissionGrantResult(granted: granted, total: count, dialogs: dialogTexts)
+        if globals.useJson { print(Output.json(result)) }
+        else { print("Granted \(granted)/\(count) permission dialog(s)") }
+    }
+}
+
+struct PermissionDenyCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "deny", abstract: "Deny/reject the current permission dialog")
+
+    @OptionGroup var globals: GlobalOptions
+
+    struct PermissionDenyResult: Codable {
+        let denied: Bool
+    }
+
+    func run() throws {
+        let wda = try requireDeviceWDA(globals: globals, command: "permission deny")
+
+        if globals.dryRun {
+            if globals.useJson { print(Output.json(PermissionDenyResult(denied: false))) }
+            else { print("[dry-run] Would deny permission dialog") }
+            return
+        }
+
+        do {
+            try wda.dismissAlert()
+            let result = PermissionDenyResult(denied: true)
+            if globals.useJson { print(Output.json(result)) }
+            else { print("Permission denied") }
+        } catch let err as WDAError {
+            Output.printError(code: err.code, message: err.description,
+                            hint: err.hint, useJson: globals.useJson)
+            throw ExitCode(2)
         }
     }
 }

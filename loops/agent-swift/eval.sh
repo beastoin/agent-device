@@ -40,7 +40,8 @@ core_commands = {"doctor", "connect", "disconnect", "status", "snapshot", "press
 full_commands = {
     "doctor", "connect", "disconnect", "status", "snapshot", "press", "fill",
     "get", "find", "wait", "is", "scroll", "screenshot", "schema", "click",
-    "type", "swipe", "record", "menubar", "collect-artifacts", "dismiss"
+    "type", "swipe", "record", "menubar", "collect-artifacts", "dismiss",
+    "alert", "permission"
 }
 
 if mode == "json":
@@ -181,6 +182,9 @@ if [ -f "loops/agent-swift/program-phase25.md" ]; then
 fi
 if [ -f "loops/agent-swift/program-phase26.md" ]; then
   PHASE=26  # Physical iOS device interaction (DTX, WDA, Mirror)
+fi
+if [ -f "loops/agent-swift/program-phase27.md" ]; then
+  PHASE=27  # Agent-friendly alert & permission handling
 fi
 echo "phase:            $PHASE"
 
@@ -327,6 +331,14 @@ if [ "$CLI_STATUS" = "pass" ]; then
       HELP_PASS=$((HELP_PASS + 1))
     fi
   fi
+  if [ "$PHASE" -ge 27 ]; then
+    for CMD in alert permission; do
+      HELP_TOTAL=$((HELP_TOTAL + 1))
+      if command_exists_in_help "$CMD"; then
+        HELP_PASS=$((HELP_PASS + 1))
+      fi
+    done
+  fi
   if [ "$HELP_PASS" -eq "$HELP_TOTAL" ]; then
     HELP_STATUS="pass"
     C_PASS=$((C_PASS + 1))
@@ -393,6 +405,14 @@ if [ "$CLI_STATUS" = "pass" ]; then
     if "$BINARY_PATH" dismiss --help > /dev/null 2>&1; then
       PCH_PASS=$((PCH_PASS + 1))
     fi
+  fi
+  if [ "$PHASE" -ge 27 ]; then
+    for CMD in alert permission; do
+      PCH_TOTAL=$((PCH_TOTAL + 1))
+      if "$BINARY_PATH" "$CMD" --help > /dev/null 2>&1; then
+        PCH_PASS=$((PCH_PASS + 1))
+      fi
+    done
   fi
   C_TOTAL=$((C_TOTAL + 1))
   if [ "$PCH_PASS" -eq "$PCH_TOTAL" ]; then
@@ -528,6 +548,35 @@ if [ "$CLI_STATUS" = "pass" ]; then
     fi
   fi
 
+  if [ "$PHASE" -ge 27 ]; then
+    # alert accept --json returns valid JSON (error expected — no device)
+    J_TOTAL=$((J_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" alert accept --json > /tmp/as-eval-alert-accept27.json 2>&1 || true
+    rm -rf "$CLEAN_HOME"
+    if json_check /tmp/as-eval-alert-accept27.json json; then
+      J_PASS=$((J_PASS + 1))
+    fi
+
+    # alert text --json returns valid JSON (error expected — no device)
+    J_TOTAL=$((J_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" alert text --json > /tmp/as-eval-alert-text27.json 2>&1 || true
+    rm -rf "$CLEAN_HOME"
+    if json_check /tmp/as-eval-alert-text27.json json; then
+      J_PASS=$((J_PASS + 1))
+    fi
+
+    # permission grant --json returns valid JSON (error expected — no device)
+    J_TOTAL=$((J_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" permission grant --json > /tmp/as-eval-perm-grant27.json 2>&1 || true
+    rm -rf "$CLEAN_HOME"
+    if json_check /tmp/as-eval-perm-grant27.json json; then
+      J_PASS=$((J_PASS + 1))
+    fi
+  fi
+
   C_TOTAL=$((C_TOTAL + 1))
   if [ "$J_PASS" -eq "$J_TOTAL" ]; then
     JSON_STATUS="pass"
@@ -658,6 +707,38 @@ if [ "$CLI_STATUS" = "pass" ]; then
     DISMISS_CHK_EC=$?
     rm -rf "$CLEAN_HOME"
     if [ "$DISMISS_CHK_EC" -eq 2 ]; then
+      E_PASS=$((E_PASS + 1))
+    fi
+  fi
+
+  if [ "$PHASE" -ge 27 ]; then
+    # alert accept without device should exit 2
+    E_TOTAL=$((E_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" alert accept > /dev/null 2>&1
+    ALERT_ACCEPT_EC=$?
+    rm -rf "$CLEAN_HOME"
+    if [ "$ALERT_ACCEPT_EC" -eq 2 ]; then
+      E_PASS=$((E_PASS + 1))
+    fi
+
+    # alert check without device should exit 2 (error, not assertion-false)
+    E_TOTAL=$((E_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" alert check > /dev/null 2>&1
+    ALERT_CHK_EC=$?
+    rm -rf "$CLEAN_HOME"
+    if [ "$ALERT_CHK_EC" -eq 2 ]; then
+      E_PASS=$((E_PASS + 1))
+    fi
+
+    # permission grant without device should exit 2
+    E_TOTAL=$((E_TOTAL + 1))
+    CLEAN_HOME=$(mktemp -d)
+    AGENT_SWIFT_HOME="$CLEAN_HOME" "$BINARY_PATH" permission grant > /dev/null 2>&1
+    PERM_GRANT_EC=$?
+    rm -rf "$CLEAN_HOME"
+    if [ "$PERM_GRANT_EC" -eq 2 ]; then
       E_PASS=$((E_PASS + 1))
     fi
   fi
@@ -2304,6 +2385,143 @@ if [ "$PHASE" -ge 26 ] && [ "$CLI_STATUS" = "pass" ]; then
 fi
 echo "p26_device:       $P26_DEVICE"
 
+# Phase 27 gates: Agent-friendly alert & permission handling
+P27_ALERT="skip"
+if [ "$PHASE" -ge 27 ] && [ "$CLI_STATUS" = "pass" ]; then
+  P27_PASS=0
+  P27_TOTAL=0
+
+  # Gate 1: alert command in help
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if command_exists_in_help "alert"; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 2: permission command in help
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if command_exists_in_help "permission"; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 3: AlertCommand struct in main.swift
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct AlertCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 4: PermissionCommand struct in main.swift
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct PermissionCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 5: AlertAcceptCommand subcommand
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct AlertAcceptCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 6: AlertDismissCommand subcommand
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct AlertDismissCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 7: AlertTextCommand subcommand
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct AlertTextCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 8: AlertCheckCommand subcommand
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct AlertCheckCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 9: AlertButtonsCommand subcommand
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct AlertButtonsCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 10: PermissionGrantCommand subcommand
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct PermissionGrantCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 11: PermissionDenyCommand subcommand
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct PermissionDenyCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 12: getAlertText method in DeviceWDA.swift
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "getAlertText" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceWDA.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 13: getAlertButtons method in DeviceWDA.swift
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "getAlertButtons" "$AGENT_SWIFT_DIR/Sources/AgentSwiftLib/Device/DeviceWDA.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 14: schema lists alert command
+  P27_TOTAL=$((P27_TOTAL + 1))
+  "$BINARY_PATH" schema > /tmp/as-eval-schema27.json 2>&1 || true
+  if python3 -c "import json; d=json.load(open('/tmp/as-eval-schema27.json')); assert any(c.get('name')=='alert' for c in d)" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 15: schema lists permission command
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if python3 -c "import json; d=json.load(open('/tmp/as-eval-schema27.json')); assert any(c.get('name')=='permission' for c in d)" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 16: version is 0.16.x or higher
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if "$BINARY_PATH" --version 2>&1 | grep -qE "^0\.1[6-9]\.|^0\.[2-9][0-9]\.|^[1-9]+\."; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 17: tests >= 386 (371 existing + 15 new)
+  P27_TOTAL=$((P27_TOTAL + 1))
+  TEST_NUM=$(echo "$TEST_COUNT" | tr -dc '0-9')
+  if [ "$TEST_NUM" -ge 386 ]; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 18: AlertTests.swift exists
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if [ -f "$AGENT_SWIFT_DIR/Tests/agent-swiftTests/AlertTests.swift" ]; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 19: >= 15 XCTAssert calls in AlertTests
+  P27_TOTAL=$((P27_TOTAL + 1))
+  ALERT_ASSERTIONS=$(grep -cE "XCTAssert" "$AGENT_SWIFT_DIR/Tests/agent-swiftTests/AlertTests.swift" 2>/dev/null || echo "0")
+  if [ "$ALERT_ASSERTIONS" -ge 15 ]; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  # Gate 20: dismiss backward compat — DismissCommand still exists
+  P27_TOTAL=$((P27_TOTAL + 1))
+  if grep -q "struct DismissCommand" "$AGENT_SWIFT_DIR/Sources/agent-swift/main.swift" 2>/dev/null; then
+    P27_PASS=$((P27_PASS + 1))
+  fi
+
+  if [ "$P27_PASS" -eq "$P27_TOTAL" ]; then
+    P27_ALERT="pass"
+  else
+    P27_ALERT="fail ($P27_PASS/$P27_TOTAL)"
+  fi
+fi
+echo "p27_alert:        $P27_ALERT"
+
 # Step 5: E2E test (optional; enabled when e2e-test.sh exists)
 E2E_STATUS="skip"
 if [ -x "loops/agent-swift/e2e-test.sh" ]; then
@@ -2655,6 +2873,32 @@ if [ "$BUILD_STATUS" = "pass" ] && [ "$TEST_STATUS" = "pass" ] && [ "$CONTRACT_S
          [ "$P24_AGENT_FRIENDLY" = "pass" ] && \
          [ "$P25_OVERLAY_HINT" = "pass" ] && \
          [ "$P26_DEVICE" = "pass" ]; then
+        PHASE_COMPLETE="yes"
+      fi
+      ;;
+    27)
+      if [ "$HELP_STATUS" = "pass" ] && \
+         [ "$JSON_STATUS" = "pass" ] && \
+         [ "$EXIT_STATUS" = "pass" ] && \
+         [ "$P3_INTERACTION" = "pass" ] && \
+         [ "$P4_AUTONOMY" = "pass" ] && \
+         [ "$P5_POLISH" = "pass" ] && \
+         [ "$P2B_WIDGET" = "pass" ] && \
+         [ "$P7_CLICK" = "pass" ] && \
+         [ "$P8_SIMULATOR" = "pass" ] && \
+         [ "$P9_IDB" = "pass" ] && \
+         [ "$P10_MIRROR" = "pass" ] && \
+         [ "$P11_CGEVENT_SIM" = "pass" ] && \
+         [ "$P12_USER_UX" = "pass" ] && \
+         [ "$P13_RECORDING" = "pass" ] && \
+         [ "$P14_FRAME_PROC" = "pass" ] && \
+         [ "$P15_TOKEN_OPT" = "pass" ] && \
+         [ "$P22_MENUBAR_QA" = "pass" ] && \
+         [ "$P23_SIM_FIX" = "pass" ] && \
+         [ "$P24_AGENT_FRIENDLY" = "pass" ] && \
+         [ "$P25_OVERLAY_HINT" = "pass" ] && \
+         [ "$P26_DEVICE" = "pass" ] && \
+         [ "$P27_ALERT" = "pass" ]; then
         PHASE_COMPLETE="yes"
       fi
       ;;
